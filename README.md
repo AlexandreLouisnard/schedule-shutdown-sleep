@@ -41,15 +41,17 @@ powershell -ExecutionPolicy Bypass -File .\MinuterieAlimentation.ps1
 
 Pendant le compte à rebours :
 
+- La fenêtre affiche ce qui est programmé (« Programmé : arrêt à 23:42 ») et le temps restant.
 - **+15 min** repousse l'échéance, **Annuler** (ou Échap) arrête la minuterie.
-- Réduire la fenêtre l'envoie dans la zone de notification ; cliquez sur l'icône pour la retrouver.
+- Fermer ou réduire la fenêtre ne l'annule pas : elle passe dans la zone de notification.
+- Pour **voir ou annuler ce qui est programmé**, relancez simplement l'application (menu Démarrer) ou cliquez sur l'icône de notification : la fenêtre en cours réapparaît (une seule instance à la fois).
+- Pour quitter complètement : clic droit sur l'icône de notification > **Quitter** (annule la minuterie, après confirmation).
 - Une minute avant l'action, la fenêtre revient au premier plan avec un son pour vous laisser annuler.
 
 ## Bon à savoir
 
 - **Le PC reste éveillé pendant le compte à rebours** : il ne se met pas en veille tout seul avant l'heure prévue (l'écran peut toujours s'éteindre).
 - **Si l'heure prévue passe pendant que le PC dort** (capot fermé, etc.), l'action est annulée au réveil au lieu de se déclencher par surprise.
-- **Fermer la fenêtre annule la minuterie** (après confirmation).
 - **Arrêt** : l'option « Forcer la fermeture des applications » évite qu'une application bloque l'arrêt, mais les documents non enregistrés sont perdus. Elle est décochée par défaut.
 - **Veille prolongée** : si elle est désactivée sur le PC, l'option est grisée et un lien **Activer (admin)…** exécute `powercfg /hibernate on` (crée le fichier `hiberfil.sys`, plusieurs Go).
 - Les derniers réglages sont mémorisés dans `%APPDATA%\MinuterieAlimentation\settings.json`.

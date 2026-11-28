@@ -12,6 +12,9 @@
     - Tant qu'une minuterie tourne, le PC est empêché de se mettre en veille tout seul
       (l'écran peut toujours s'éteindre), pour que l'action ait lieu à l'heure prévue.
     - Une minute avant l'action, la fenêtre repasse au premier plan pour pouvoir annuler.
+    - Une seule instance : relancer l'application réaffiche la minuterie en cours.
+      Fermer la fenêtre pendant un compte à rebours la cache sans annuler
+      (pour quitter : clic droit sur l'icône de notification > Quitter).
 #>
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -29,7 +32,22 @@ public static extern uint SetThreadExecutionState(uint esFlags);
 
 [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
 public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+
+[DllImport("user32.dll")]
+public static extern bool AllowSetForegroundWindow(int processId);
 '@
+
+# ------------------------------------------------------------------ instance unique
+# Si l'application tourne déjà (éventuellement cachée dans la zone de notification),
+# on lui demande de s'afficher, avec la minuterie en cours, au lieu d'en ouvrir une seconde.
+$createdNew  = $false
+$Mutex       = [System.Threading.Mutex]::new($true, 'Local\MinuterieAlimentation', [ref]$createdNew)
+$ShowRequest = [System.Threading.EventWaitHandle]::new($false, 'AutoReset', 'Local\MinuterieAlimentation.Afficher')
+if (-not $createdNew) {
+    [void][MinuterieAlim.Native]::AllowSetForegroundWindow(-1)   # ASFW_ANY : l'autre instance peut passer devant
+    [void]$ShowRequest.Set()
+    return
+}
 
 [void][MinuterieAlim.Native]::SetProcessDPIAware()
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -64,6 +82,7 @@ $FontBig    = New-Object System.Drawing.Font('Segoe UI Semilight', 32)
 
 $script:Run = $null        # minuterie en cours : @{ Action; Force; Target; Total; Warned }
 $script:TrayHintShown = $false
+$script:Quitting = $false  # vrai quand l'utilisateur quitte explicitement (menu de l'icône)
 
 # ------------------------------------------------------------------ utilitaires
 function Px([int]$n) { [int][math]::Round($n * $Scale) }
@@ -254,6 +273,8 @@ $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 [void]$trayMenu.Items.Add('Afficher', $null, [EventHandler]{ Show-MainWindow })
 [void]$trayMenu.Items.Add('+15 min', $null, [EventHandler]{ Add-Delay 15 })
 [void]$trayMenu.Items.Add('Annuler la minuterie', $null, [EventHandler]{ Stop-Countdown; Set-Notice 'Minuterie annulée.' })
+[void]$trayMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+[void]$trayMenu.Items.Add('Quitter', $null, [EventHandler]{ Exit-App })
 $tray.ContextMenuStrip = $trayMenu
 $tray.Add_MouseClick({ param($s, $e) if ($e.Button -eq 'Left') { Show-MainWindow } })
 
@@ -323,7 +344,7 @@ function Update-Running([double]$remaining) {
     $lblCountdown.Text = Format-Duration $remaining
     $lblCountdown.ForeColor = if ($warn) { $ColorError } else { $ColorText }
     $lblStatus.ForeColor = if ($warn) { $ColorError } else { $ColorText }
-    $lblStatus.Text = if ($warn) { "$what $($Actions[$r.Action].Soon) — Annuler pour l'empêcher" } else { "$what $(Format-When $r.Target)" }
+    $lblStatus.Text = if ($warn) { "$what $($Actions[$r.Action].Soon) — Annuler pour l'empêcher" } else { "Programmé : $(Get-RunDescription)" }
     $p = [int][math]::Round(1000 * (1 - $remaining / $r.Total))
     $progress.Value = [math]::Min(1000, [math]::Max(0, $p))
     $form.Text = "$(Format-Duration $remaining) – $what"
@@ -368,11 +389,40 @@ function Add-Delay([int]$minutes) {
     Update-Running ($script:Run.Target - (Get-Date)).TotalSeconds
 }
 
+function Get-RunDescription {
+    "$($Actions[$script:Run.Action].Name) $(Format-When $script:Run.Target)"
+}
+
 function Show-MainWindow([switch]$OnTop) {
+    $keepOnTop = $OnTop -or $form.TopMost
     $form.Show()
     if ($form.WindowState -eq 'Minimized') { $form.WindowState = 'Normal' }
-    if ($OnTop) { $form.TopMost = $true }
+    $form.TopMost = $true            # passe devant les autres fenêtres…
     $form.Activate()
+    if (-not $keepOnTop) { $form.TopMost = $false }   # …sans y rester (sauf alerte T-60 s)
+}
+
+function Hide-ToTray([switch]$Always) {
+    # Pendant un compte à rebours, la fenêtre se cache dans la zone de notification ;
+    # la minuterie continue et se retrouve via l'icône ou en relançant l'application.
+    $form.Hide()
+    if ($Always -or -not $script:TrayHintShown) {
+        $script:TrayHintShown = $true
+        $tray.ShowBalloonTip(4000, $AppTitle,
+            "Programmé : $(Get-RunDescription).`nLa minuterie continue en arrière-plan : cliquez sur l'icône pour l'afficher ou l'annuler.", 'Info')
+    }
+}
+
+function Exit-App {
+    if ($script:Run) {
+        Show-MainWindow
+        $answer = [System.Windows.Forms.MessageBox]::Show($form,
+            "Quitter annule la minuterie ($(Get-RunDescription)).`nQuitter quand même ?",
+            $AppTitle, 'YesNo', 'Question', 'Button2')
+        if ($answer -ne 'Yes') { return }
+    }
+    $script:Quitting = $true
+    $form.Close()
 }
 
 function Invoke-PowerAction([string]$action, [bool]$force) {
@@ -431,6 +481,9 @@ $lnkHib.Add_LinkClicked({
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 250
 $timer.Add_Tick({
+    # Une seconde instance a été lancée : on s'affiche (avec ce qui est programmé)
+    if ($ShowRequest.WaitOne(0)) { Show-MainWindow }
+
     if (-not $script:Run) { Update-Idle; return }
 
     $remaining = ($script:Run.Target - (Get-Date)).TotalSeconds
@@ -464,24 +517,17 @@ $timer.Add_Tick({
 $form.Add_Shown({ $form.Activate() })
 
 $form.Add_Resize({
-    # Réduite pendant un compte à rebours : la fenêtre passe dans la zone de notification
-    if ($form.WindowState -eq 'Minimized' -and $script:Run) {
-        $form.Hide()
-        if (-not $script:TrayHintShown) {
-            $script:TrayHintShown = $true
-            $tray.ShowBalloonTip(3000, $AppTitle, "La minuterie continue ici. Cliquez sur l'icône pour la retrouver.", 'Info')
-        }
-    }
+    if ($form.WindowState -eq 'Minimized' -and $script:Run) { Hide-ToTray }
 })
 
 $form.Add_FormClosing({
     param($s, $e)
-    if ($script:Run -and $e.CloseReason -eq 'UserClosing') {
-        $what = "$($Actions[$script:Run.Action].Name) $(Format-When $script:Run.Target)"
-        $answer = [System.Windows.Forms.MessageBox]::Show($form,
-            "Une minuterie est en cours ($what).`nFermer la fenêtre l'annule. Fermer quand même ?",
-            $AppTitle, 'YesNo', 'Question', 'Button2')
-        if ($answer -ne 'Yes') { $e.Cancel = $true; return }
+    # Fermer la fenêtre pendant un compte à rebours ne l'annule pas : elle passe en arrière-plan.
+    # Pour quitter vraiment : clic droit sur l'icône > Quitter.
+    if ($script:Run -and $e.CloseReason -eq 'UserClosing' -and -not $script:Quitting) {
+        $e.Cancel = $true
+        Hide-ToTray -Always
+        return
     }
     $timer.Stop()
     Save-Settings
@@ -509,3 +555,7 @@ Update-Idle
 $timer.Start()
 
 [System.Windows.Forms.Application]::Run($form)
+
+$Mutex.ReleaseMutex()
+$Mutex.Dispose()
+$ShowRequest.Dispose()
